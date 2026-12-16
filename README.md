@@ -34,7 +34,6 @@ docker run --rm oss-crs-mini-harness
 ```text
 ❯ make -C target
 
-make: Nothing to be done for `all'.
 ❯ python3 -m pytest -v
 
 ==================================== test session starts ====================================
