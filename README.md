@@ -1,5 +1,7 @@
 # oss-crs-mini-harness
 
+[![Terminal Demo 3](assets/demo3.gif)](https://asciinema.org/a/9MTLeFWIDg1iWpGo)
+
 A minimal, self-contained Python + C proof-of-concept harness inspired by OpenSSF OSS-CRS. It models an automated vulnerability discovery and patch verification loop for a narrow C parsing domain: **HTTP header & `Content-Length` parsing**.
 
 ## Scope & Bug Class
