@@ -16,7 +16,7 @@ Requires `gcc` (with ASan support), `python3`, and `pytest`:
 
 ```bash
 make -C target
-pytest -v
+python3 -m pytest -v
 python3 -m crs.patch_verifier --target target/mini_http_parser.c
 python3 -m crs.patch_verifier --target patches/fixed_http_parser.c
 ```
