@@ -1,7 +1,9 @@
+import subprocess
 from pathlib import Path
+
 import pytest
 
-from crs.finder import run_finder
+from crs.finder import generate_candidate_inputs, run_finder
 from crs.patch_verifier import compile_binaries, verify_target
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -17,7 +19,7 @@ def test_end_to_end_discovery_and_patch_verification(tmp_path: Path):
     assert ok, f"Failed to compile unpatched target: {err}"
     assert asan_bin is not None
 
-    crashes = run_finder(asan_bin=asan_bin, source_path=UNPATCHED_SRC, artifacts_dir=crashes_dir)
+    crashes = run_finder(asan_binary=asan_bin, source_path=UNPATCHED_SRC, artifacts_dir=crashes_dir)
     assert len(crashes) >= 1, "Expected finder to capture ASan reproducers on vulnerable parser"
     for c in crashes:
         assert c.path.exists()
@@ -42,3 +44,60 @@ def test_end_to_end_discovery_and_patch_verification(tmp_path: Path):
     assert patched_report.functional_passed == patched_report.functional_total
     assert patched_report.reproducers_crashing == 0
     assert patched_report.passed
+
+
+def test_finder_generates_header_and_content_length_boundaries():
+    candidates = dict(generate_candidate_inputs([]))
+
+    for length in (0, 255, 256, 4096):
+        request = candidates[f"debug_note_len_{length}"]
+        header_value = request.split(b"X-Debug-Note: ", 1)[1].split(b"\r\n", 1)[0]
+        assert len(header_value) == length
+
+    for length in ("0", "255", "256", "4096", "2147483647", "-1", "-2147483648"):
+        label = f"content_length_{length.replace('-', 'neg_')}"
+        assert f"Content-Length: {length}\r\n".encode() in candidates[label]
+
+
+def test_finder_deduplicates_crashes_by_stack_signature(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    source_path = tmp_path / "source.c"
+    source_path.write_text("", encoding="utf-8")
+    candidates = [
+        ("first", b"first"),
+        ("duplicate", b"duplicate"),
+        ("different", b"different"),
+    ]
+    monkeypatch.setattr("crs.finder.generate_candidate_inputs", lambda _: candidates)
+
+    traces = [
+        b"ERROR: AddressSanitizer: heap-buffer-overflow\n"
+        b"    #0 0x1234 in parse_request /src/parser.c:10\n"
+        b"    #1 0x5678 in main /src/parser.c:20\n",
+        b"ERROR: AddressSanitizer: heap-buffer-overflow\n"
+        b"    #0 0xabcd in parse_request /src/parser.c:10\n"
+        b"    #1 0xef01 in main /src/parser.c:20\n",
+        b"ERROR: AddressSanitizer: stack-buffer-overflow\n"
+        b"    #0 0x1234 in parse_header /src/parser.c:30\n"
+        b"    #1 0x5678 in main /src/parser.c:20\n",
+    ]
+    monkeypatch.setattr(
+        "crs.finder.subprocess.run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout=b"",
+            stderr=traces.pop(0),
+        ),
+    )
+
+    crashes = run_finder(tmp_path / "parser_asan", source_path, tmp_path / "crashes")
+
+    assert len(crashes) == 2
+    assert len({crash.stack_trace_signature for crash in crashes}) == 2
+    for crash in crashes:
+        assert crash.path.exists()
+        signature_path = crash.path.with_suffix(".sig")
+        assert signature_path.read_text(encoding="utf-8").strip() == crash.stack_trace_signature

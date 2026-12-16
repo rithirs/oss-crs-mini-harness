@@ -13,6 +13,7 @@ class CrashArtifact:
     path: Path
     exit_code: int
     sanitizer_summary: str
+    stack_trace_signature: str = ""
 
 
 def scan_source_hints(source_path: Path) -> list[str]:
@@ -43,6 +44,28 @@ def generate_candidate_inputs(hints: list[str]) -> list[tuple[str, bytes]]:
         ),
     ]
 
+    for length in (0, 255, 256, 4096):
+        value = b"A" * length
+        candidates.append(
+            (
+                f"debug_note_len_{length}",
+                b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Debug-Note: "
+                + value
+                + b"\r\n\r\n",
+            )
+        )
+
+    for content_length in ("0", "255", "256", "4096", "2147483647", "-1", "-2147483648"):
+        label = f"content_length_{content_length.replace('-', 'neg_')}"
+        candidates.append(
+            (
+                label,
+                b"POST /items HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                + content_length.encode("ascii")
+                + b"\r\n\r\n",
+            )
+        )
+
     if "unbounded_or_raw_copy" in hints:
         long_val = b"A" * 256
         candidates.append(
@@ -71,6 +94,23 @@ def _extract_asan_summary(stderr_text: str) -> str:
     return "Non-zero exit under ASan"
 
 
+def _extract_asan_stack_signature(stderr_text: str, exit_code: int) -> str:
+    frames: list[str] = []
+    for line in stderr_text.splitlines():
+        match = re.match(
+            r"\s*#(\d+)\s+(?:0x[0-9a-fA-F]+\s+)?in\s+(.+?)\s*$",
+            line,
+        )
+        if match:
+            frames.append(f"#{match.group(1)} {match.group(2)}")
+            if len(frames) == 5:
+                break
+
+    if frames:
+        return "\n".join(frames)
+    return f"{_extract_asan_summary(stderr_text)} (exit {exit_code})"
+
+
 def run_finder(
     asan_binary: Path,
     source_path: Path,
@@ -81,8 +121,9 @@ def run_finder(
     hints = scan_source_hints(source_path)
     candidates = generate_candidate_inputs(hints)
     crashes: list[CrashArtifact] = []
+    seen_signatures: set[str] = set()
 
-    for label, payload in candidates:
+    for _, payload in candidates:
         proc = subprocess.run(
             [str(asan_binary)],
             input=payload,
@@ -91,16 +132,26 @@ def run_finder(
         )
         combined_err = proc.stderr.decode("utf-8", errors="replace")
         if proc.returncode != 0 and ("AddressSanitizer" in combined_err or proc.returncode < 0):
-            digest = hashlib.sha256(payload).hexdigest()[:8]
-            fname = f"crash_{label}_{digest}.bin"
+            signature = _extract_asan_stack_signature(combined_err, proc.returncode)
+            if signature in seen_signatures:
+                continue
+            seen_signatures.add(signature)
+
+            digest = hashlib.sha256(signature.encode("utf-8")).hexdigest()[:12]
+            fname = f"crash_{digest}.bin"
             out_path = artifacts_dir / fname
             out_path.write_bytes(payload)
+            (artifacts_dir / f"crash_{digest}.sig").write_text(
+                signature + "\n",
+                encoding="utf-8",
+            )
             crashes.append(
                 CrashArtifact(
                     name=fname,
                     path=out_path,
                     exit_code=proc.returncode,
                     sanitizer_summary=_extract_asan_summary(combined_err),
+                    stack_trace_signature=signature,
                 )
             )
 
