@@ -28,3 +28,106 @@ docker run --rm oss-crs-mini-harness
 ```
 
 ---
+
+## Verification Output
+
+```text
+❯ make -C target
+
+make: Nothing to be done for `all'.
+❯ python3 -m pytest -v
+
+==================================== test session starts ====================================
+platform darwin -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0 -- /Library/Frameworks/Python.framework/Versions/3.14/bin/python3
+cachedir: .pytest_cache
+rootdir: /Users/rrsharon/projects/oss-crs-mini-harness
+collected 5 items                                                                           
+
+tests/test_crs_pipeline.py::test_end_to_end_discovery_and_patch_verification PASSED                                                                [ 20%]
+tests/test_crs_pipeline.py::test_finder_generates_header_and_content_length_boundaries PASSED                                                      [ 40%]
+tests/test_crs_pipeline.py::test_finder_deduplicates_crashes_by_stack_signature PASSED                                                             [ 60%]
+tests/test_crs_pipeline.py::test_scorecard_cli_emits_json_comparison PASSED                                                                        [ 80%]
+tests/test_crs_pipeline.py::test_verification_report_captures_unique_build_warnings PASSED                                                         [100%]
+
+=================================================================== 5 passed in 6.91s ====================================================================
+❯ python3 -m crs.patch_verifier --target target/mini_http_parser.c
+
+{
+  "build_status": {
+    "baseline_compiled": true,
+    "patched_compiled": true
+  },
+  "build_warnings": {
+    "baseline": {
+      "count": 0,
+      "messages": []
+    },
+    "delta": 0,
+    "patched": {
+      "count": 0,
+      "messages": []
+    }
+  },
+  "crash_mitigation_rate": {
+    "baseline_crashes": 1,
+    "patched_crashes": 1,
+    "rate": 0.0
+  },
+  "functional_pass_rate": {
+    "baseline": {
+      "passed": 4,
+      "rate": 1.0,
+      "total": 4
+    },
+    "patched": {
+      "passed": 4,
+      "rate": 1.0,
+      "total": 4
+    }
+  },
+  "targets": {
+    "baseline": "/Users/rrsharon/projects/oss-crs-mini-harness/target/mini_http_parser.c",
+    "patched": "/Users/rrsharon/projects/oss-crs-mini-harness/target/mini_http_parser.c"
+  }
+}
+❯ python3 -m crs.patch_verifier --target patches/fixed_http_parser.c
+
+{
+  "build_status": {
+    "baseline_compiled": true,
+    "patched_compiled": true
+  },
+  "build_warnings": {
+    "baseline": {
+      "count": 0,
+      "messages": []
+    },
+    "delta": 0,
+    "patched": {
+      "count": 0,
+      "messages": []
+    }
+  },
+  "crash_mitigation_rate": {
+    "baseline_crashes": 1,
+    "patched_crashes": 0,
+    "rate": 1.0
+  },
+  "functional_pass_rate": {
+    "baseline": {
+      "passed": 4,
+      "rate": 1.0,
+      "total": 4
+    },
+    "patched": {
+      "passed": 4,
+      "rate": 1.0,
+      "total": 4
+    }
+  },
+  "targets": {
+    "baseline": "/Users/rrsharon/projects/oss-crs-mini-harness/target/mini_http_parser.c",
+    "patched": "/Users/rrsharon/projects/oss-crs-mini-harness/patches/fixed_http_parser.c"
+  }
+}
+```
