@@ -1,10 +1,16 @@
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from crs.finder import generate_candidate_inputs, run_finder
-from crs.patch_verifier import compile_binaries, verify_target
+from crs.patch_verifier import (
+    VerificationReport,
+    compile_binaries,
+    main,
+    verify_target,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 UNPATCHED_SRC = ROOT_DIR / "target" / "mini_http_parser.c"
@@ -101,3 +107,56 @@ def test_finder_deduplicates_crashes_by_stack_signature(
         assert crash.path.exists()
         signature_path = crash.path.with_suffix(".sig")
         assert signature_path.read_text(encoding="utf-8").strip() == crash.stack_trace_signature
+
+
+def test_scorecard_cli_emits_json_comparison(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    result = main(
+        [
+            "--target",
+            str(PATCHED_SRC),
+            "--artifacts-dir",
+            str(tmp_path / "artifacts"),
+        ]
+    )
+
+    assert result == 0
+    scorecard = json.loads(capsys.readouterr().out)
+    assert scorecard["targets"]["baseline"] == str(UNPATCHED_SRC)
+    assert scorecard["targets"]["patched"] == str(PATCHED_SRC)
+    assert scorecard["functional_pass_rate"]["baseline"]["rate"] == (
+        scorecard["functional_pass_rate"]["baseline"]["passed"]
+        / scorecard["functional_pass_rate"]["baseline"]["total"]
+    )
+    assert scorecard["functional_pass_rate"]["patched"]["rate"] == 1.0
+    assert scorecard["crash_mitigation_rate"]["baseline_crashes"] > 0
+    assert scorecard["crash_mitigation_rate"]["patched_crashes"] == 0
+    assert scorecard["crash_mitigation_rate"]["rate"] == 1.0
+    for build in ("baseline", "patched"):
+        assert scorecard["build_warnings"][build]["count"] == len(
+            scorecard["build_warnings"][build]["messages"]
+        )
+
+
+def test_verification_report_captures_unique_build_warnings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    warning = "parser.c:1: warning: unused variable [-Wunused-variable]"
+    monkeypatch.setattr(
+        "crs.patch_verifier.compile_binaries",
+        lambda *_args: (
+            True,
+            tmp_path / "normal",
+            tmp_path / "asan",
+            f"{warning}\n{warning}",
+        ),
+    )
+    monkeypatch.setattr("crs.patch_verifier.run_functional_tests", lambda _: (4, 4, []))
+    monkeypatch.setattr("crs.patch_verifier.replay_reproducers", lambda *_args: (0, []))
+
+    report = verify_target(tmp_path / "candidate.c", reproducers=[])
+
+    assert report.build_warnings == [warning]

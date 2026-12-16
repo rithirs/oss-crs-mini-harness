@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from crs.finder import CrashArtifact, run_finder
@@ -46,6 +47,7 @@ class VerificationReport:
     reproducers_tested: int
     reproducers_crashing: int
     crash_details: list[str]
+    build_warnings: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -66,8 +68,9 @@ def compile_binaries(source_path: Path, build_dir: Path) -> tuple[bool, Path | N
         capture_output=True,
         text=True,
     )
+    compiler_output = res_norm.stderr
     if res_norm.returncode != 0:
-        return False, None, None, res_norm.stderr
+        return False, None, None, compiler_output
 
     res_asan = subprocess.run(
         [
@@ -86,10 +89,21 @@ def compile_binaries(source_path: Path, build_dir: Path) -> tuple[bool, Path | N
         capture_output=True,
         text=True,
     )
+    compiler_output += res_asan.stderr
     if res_asan.returncode != 0:
-        return False, None, None, res_asan.stderr
+        return False, None, None, compiler_output
 
-    return True, normal_bin, asan_bin, ""
+    return True, normal_bin, asan_bin, compiler_output
+
+
+def _extract_build_warnings(compiler_output: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            line.strip()
+            for line in compiler_output.splitlines()
+            if "warning:" in line
+        )
+    )
 
 
 def run_functional_tests(normal_bin: Path) -> tuple[int, int, list[str]]:
@@ -138,7 +152,8 @@ def verify_target(
 ) -> VerificationReport:
     tmp_dir = Path(tempfile.mkdtemp(prefix="crs_verify_"))
     try:
-        ok, normal_bin, asan_bin, err_msg = compile_binaries(target_source, tmp_dir)
+        ok, normal_bin, asan_bin, compiler_output = compile_binaries(target_source, tmp_dir)
+        build_warnings = _extract_build_warnings(compiler_output)
         if not ok or normal_bin is None or asan_bin is None:
             return VerificationReport(
                 target_source=target_source,
@@ -147,7 +162,8 @@ def verify_target(
                 functional_total=len(FUNCTIONAL_CASES),
                 reproducers_tested=0,
                 reproducers_crashing=0,
-                crash_details=[f"Compilation failed: {err_msg}"],
+                crash_details=[f"Compilation failed: {compiler_output}"],
+                build_warnings=build_warnings,
             )
 
         func_pass, func_total, func_failures = run_functional_tests(normal_bin)
@@ -176,9 +192,62 @@ def verify_target(
             reproducers_tested=len(reproducer_paths),
             reproducers_crashing=crashing_count,
             crash_details=notes,
+            build_warnings=build_warnings,
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def build_evaluation_scorecard(
+    baseline: VerificationReport,
+    patched: VerificationReport,
+) -> dict[str, object]:
+    def functional_metric(report: VerificationReport) -> dict[str, int | float]:
+        rate = report.functional_passed / report.functional_total if report.functional_total else 0.0
+        return {
+            "passed": report.functional_passed,
+            "total": report.functional_total,
+            "rate": rate,
+        }
+
+    baseline_crashes = baseline.reproducers_crashing
+    patched_crashes = patched.reproducers_crashing
+    mitigation_rate = (
+        (baseline_crashes - patched_crashes) / baseline_crashes
+        if baseline_crashes
+        else None
+    )
+
+    return {
+        "targets": {
+            "baseline": str(baseline.target_source),
+            "patched": str(patched.target_source),
+        },
+        "build_status": {
+            "baseline_compiled": baseline.compiled_ok,
+            "patched_compiled": patched.compiled_ok,
+        },
+        "functional_pass_rate": {
+            "baseline": functional_metric(baseline),
+            "patched": functional_metric(patched),
+        },
+        "crash_mitigation_rate": {
+            "baseline_crashes": baseline_crashes,
+            "patched_crashes": patched_crashes,
+            "rate": mitigation_rate,
+        },
+        "build_warnings": {
+            "baseline": {
+                "count": len(baseline.build_warnings),
+                "messages": baseline.build_warnings,
+            },
+            "patched": {
+                "count": len(patched.build_warnings),
+                "messages": patched.build_warnings,
+            },
+            "delta": len(patched.build_warnings) - len(baseline.build_warnings),
+        },
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -192,16 +261,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: target not found: {target_path}", file=sys.stderr)
         return 2
 
-    report = verify_target(target_path, artifacts_dir=args.artifacts_dir)
-    print(f"Target:             {report.target_source.relative_to(ROOT_DIR) if report.target_source.is_relative_to(ROOT_DIR) else report.target_source}")
-    print(f"Compiled:           {report.compiled_ok}")
-    print(f"Functional tests:   {report.functional_passed}/{report.functional_total} passed")
-    print(f"ASan reproducers:   {report.reproducers_crashing} crashing / {report.reproducers_tested} tested")
-    for line in report.crash_details:
-        print(f"  - {line}")
-    print(f"Overall status:     {'PASS' if report.passed else 'FAIL'}")
+    baseline_source = ROOT_DIR / "target" / "mini_http_parser.c"
+    baseline_report = verify_target(baseline_source, artifacts_dir=args.artifacts_dir)
+    reproducers = sorted(args.artifacts_dir.glob("crash_*.bin"))
+    patched_report = verify_target(
+        target_path,
+        artifacts_dir=args.artifacts_dir,
+        reproducers=reproducers,
+    )
+    scorecard = build_evaluation_scorecard(baseline_report, patched_report)
+    print(json.dumps(scorecard, indent=2, sort_keys=True))
 
-    return 0 if report.passed else 1
+    return 0 if patched_report.passed else 1
 
 
 if __name__ == "__main__":

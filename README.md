@@ -9,7 +9,7 @@ The target C parser (`target/mini_http_parser.c`) processes HTTP request lines, 
 
 ## Evaluation Loop
 1. **Discovery (`crs/finder.py`)**: Runs lightweight C pattern checks to focus test generation on length/size fields, mutates HTTP headers at boundary lengths (including negative `Content-Length` values), executes an AddressSanitizer (ASan) build, and stores one reproducer per unique stack-trace signature under `artifacts/crashes/`.
-2. **Patch Verification (`crs/patch_verifier.py`)**: Compiles a candidate C file (normal + ASan builds), executes functional HTTP regression cases to confirm valid traffic still succeeds, and replays saved crash inputs under ASan to verify crashes are resolved.
+2. **Patch Verification (`crs/patch_verifier.py`)**: Compiles the baseline and candidate C files (normal + ASan builds), executes functional HTTP regression cases, and replays the same saved crash inputs against both. It emits a JSON scorecard comparing functional pass rates, crash mitigation, and compiler warnings.
 
 ## Running Locally
 Requires `gcc` (with ASan support), `python3`, and `pytest`:
