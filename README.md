@@ -132,3 +132,7 @@ tests/test_crs_pipeline.py::test_verification_report_captures_unique_build_warni
   }
 }
 ```
+
+---
+
+Disclosure: Partly vibe-coded using Gemini.
